@@ -96,3 +96,45 @@ class TestDiarizationSegmentFromDict:
         }
         result.setDiarizationResult(diarization)
         assert len(result.diarizationSegments) == 1
+
+
+class TestNestedDiarizationSegments:
+    def test_several_segments_inside_a_long_turn(self):
+        # spk1 speaks from 0 to 120 s, spk2 says two short words during that turn, spk3 speaks after
+        words = [{"word": f"w{t}", "start": float(t), "end": t + 0.5, "conf": 1.0} for t in range(0, 120, 5)]
+        words.append({"word": "next", "start": 122.0, "end": 123.0, "conf": 1.0})
+        result = TranscriptionResult([({"words": words, "confidence-score": 1.0}, 0.0)])
+        result.setDiarizationResult({
+            "segments": [
+                {"seg_begin": 0.0, "seg_end": 120.0, "spk_id": "spk1", "seg_id": 0},
+                {"seg_begin": 30.0, "seg_end": 31.0, "spk_id": "spk2", "seg_id": 1},
+                {"seg_begin": 60.0, "seg_end": 61.0, "spk_id": "spk2", "seg_id": 2},
+                {"seg_begin": 121.0, "seg_end": 130.0, "spk_id": "spk3", "seg_id": 3},
+            ],
+        })
+        assert [s.spk_id for s in result.diarizationSegments] == ["spk1", "spk3"]
+        assert [(s.speaker_id, len(s.words)) for s in result.segments] == [("spk1", 24), ("spk3", 1)]
+
+
+class TestNoWord:
+    # What the STT workers return for an audio chunk without speech
+    EMPTY = {"text": "", "language": "fr", "confidence-score": 0.0, "words": []}
+
+    def test_no_word_with_diarization_segments(self):
+        # The diarization can find turns (noise) where the STT found no word
+        result = TranscriptionResult([(dict(self.EMPTY), 0.0), (dict(self.EMPTY), 72.9)])
+        result.setDiarizationResult(DIARIZATION_RESULT)
+        assert result.segments == []
+        final = result.final_result()
+        assert final["transcription_result"] == ""
+        assert final["raw_transcription"] == ""
+        assert final["segments"] == []
+        assert len(final["diarization_segments"]) == 1
+        assert TranscriptionResult.fromDict(final).segments == []
+
+    def test_no_word_without_language(self):
+        chunk = {"text": "", "confidence-score": 0.0, "words": []}
+        result = TranscriptionResult([(chunk, 0.0)])
+        result.setDiarizationResult(DIARIZATION_RESULT)
+        assert result.segments == []
+        assert result.final_result()["transcription_result"] == ""

@@ -95,6 +95,10 @@ docker-compose up .
 |`MONGO_PORT`|MongoDB results port|`27017`|
 |`RESOLVE_POLICY`| Subservice resolve policy (default ANY) * | `ANY` \| `DEFAULT` \| `STRICT` |
 |<`SERVICE_TYPE`>`_DEFAULT`| Default serviceName for subtask <`SERVICE_TYPE`> * | `punctuation-1` |
+|`DIARIZATION_FAST_SERVICE`| Diarization routing: fast engine with a speaker ceiling (see *Diarization routing*) | `stt-diarization-nemotron` |
+|`DIARIZATION_FALLBACK_SERVICE`| Diarization routing: engine used above the ceiling, or when the fast engine fails | `stt-diarization-pyannote` |
+|`DIARIZATION_FAST_MAX_SPEAKERS`| Diarization routing: highest speaker count trusted from the fast engine (default: its registered `max_speakers` minus 1) | `7` |
+|`STALE_SERVICE_SECONDS`| A registered subservice that does not answer is removed from the registry once its heartbeat is older than this (default 180) | `180` |
 |`SPEAKER_ID_API_TOKEN`| (Optional) Static token required as `X-Speaker-Id-Token` header on speaker identification requests (see [/speaker-identification](#speaker-identification)) | `my-secret-token` |
 
 *: See [Subservice resolution](#subservice-resolution)
@@ -177,6 +181,14 @@ Resolve policy is declared at launch using the RESOLVE_POLICY environment variab
 
 Default service names must be declared at launch: <SERVICE_TYPE>_DEFAULT. E.g. The default punctuation subservice is "punctuation-1", `PUNCTUATION_DEFAULT=punctuation1`.
 
+__Diarization routing__
+
+When `DIARIZATION_FAST_SERVICE` and `DIARIZATION_FALLBACK_SERVICE` are both set, diarization requests with no `serviceName` (or `"auto"`) are routed:
+* `numberOfSpeaker` above the ceiling (7 for Nemotron): fallback service directly.
+* Otherwise: fast service first. If it uses all its speaker slots (result `saturated`, or more speakers than the ceiling), or if it fails, the job runs again on the fallback service.
+
+`/list-services` then lists a virtual `auto` diarization service first. An explicit `serviceName` keeps the resolve policy above.
+
 __Language compatibily__
 
 A subservice is compatible if its language(s) is(are) compatible with the transcription-service language.
@@ -225,6 +237,7 @@ Additionnaly a timestamps file can be uploaded alongside the audio file containi
 The transcription config describes the transcription input parameters and flags of the request.
 It permits to set:
 * Target language for the transcript,
+* Hotwords (words or phrases to favour in the transcript),
 * Voice Activity Detection (VAD) parameters,
 * Diarization parameters,
 * Punctuation parameters.
@@ -233,6 +246,7 @@ It is structured as follows:
 ```json
 {
   "language": "fr-FR",          # Target language for the transcript (default: null).
+  "hotwords": null,             # Words or phrases to favour, as a string or a list of strings (default: null).
   "vadConfig": {
     "enableVad": true,          # Enables Voice Activity Detection (default: true).
     "methodName": "WebRTC",     # VAD method (default: WebRTC).
@@ -259,6 +273,11 @@ It is structured as follows:
 The target `language` can be "`*`" for automatic language detection, or usual tags to describe a language ("fr", "fr-FR", "French" -- see https://github.com/linto-ai/linto-stt/tree/master/whisper#language).
 Note that the role of this parameter is different from the role of the env variable `LANGUAGE` which is used for text normalization
 (and limited to BCP-47 codes).
+
+`hotwords` bias the transcription toward given spellings (proper nouns, product names, jargon), e.g. `"LinTO, LINAGORA"` or `["LinTO", "LINAGORA"]` (a list is joined with ", "). Commas separate the terms, and a term may have several words (`"Jean-Luc Machin"`); a string without a comma is one term.
+They are passed to the transcription worker, so they require a worker that supports them: linto-stt 2.2.0 or later, with the Whisper engine, the NeMo engine, or the HF engine with Qwen3-ASR or Granite Speech (4.1 and 5.0).
+The Kaldi engine ignores them. The HF engine rejects the request with a model that has no hotword support (e.g. Cohere Transcribe, Whisper, Voxtral, Granite Speech 3.3).
+A worker older than linto-stt 2.2.0 fails on a request with hotwords. Without hotwords, requests are sent as before (compatible with older workers).
 
 To enable speaker identification, the `speakerIdentification` field of the diarization configuration can be set to the wildcard “`*`” to enable all speakers, or to a list of speaker names (JSON format. exemple : “`["John Doe", "Bob"]`”).
 The diarization worker must have been set so that all speaker names can be matched to a set of speech samples.
